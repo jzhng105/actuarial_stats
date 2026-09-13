@@ -15,6 +15,12 @@ class NHPPDistribution:
     occurring. Otherwise, the thinning algorithm is used.
     """
     def __init__(self, lambda0=10, alpha=0.5, phase=0, T=1, num_points=10000):
+        if lambda0 <= 0:
+            raise ValueError("lambda0 must be greater than 0.")
+
+        if not 0 <= alpha <= 1:
+            raise ValueError("alpha must be between 0 and 1.")
+        
         self.lambda0 = lambda0
         self.alpha = alpha
         self.phase = phase
@@ -302,7 +308,7 @@ if __name__ == "__main__":
     actuarial.lognormal(2, 1).logpdf(5)
 
     # Create an NHPP instance with lambda0=10, seasonal variation alpha=0.5, phase=0, over one year (T=1)
-    nhpp_dist = actuarial.nonhomogeneous_poisson(10, 0.25, 0, 1)
+    nhpp_dist = actuarial.nonhomogeneous_poisson(10, 0.5, 0, 1)
 
     # Generate a single simulation (one realization of event times)
     simulated_events = nhpp_dist.rvs(size=2,n_events=10)
