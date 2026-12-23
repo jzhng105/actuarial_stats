@@ -21,6 +21,7 @@ pip install actstats
 | `poisson`                | (λ)                  | `poisson(mu=λ)`              |λ                           |λ                                      |
 | `negative_binomial`      | (r, p)               | `nbinom(n=r, p=p)`           |r * (1 - p) / p             |r * (1 - p) / p²                       |
 | `normal`                 | (μ, σ)               | `norm(loc=μ, scale=σ)`       |μ                           |σ²                                     |
+| `truncated_normal`       | (μ, σ, a, b)         | `truncnorm(a=(a−μ)/σ, b=(b−μ)/σ, loc=μ, scale=σ)` |μ + σ·(φ(A) - φ(B)) / Z, with A = (a - μ)/σ, B = (b - μ)/σ, Z = Φ(B) - Φ(A) |σ²·[1 + (A·φ(A) - B·φ(B)) / Z - ((φ(A) - φ(B)) / Z)²] |
 | `logistic`               | (μ, s)               | `logistic(loc=μ, scale=s)`   |μ                           |(π² / 3) * s²                          |
 | `exponential`            | (β)                  | `expon(scale=β)`             |β                           |β²                                     |
 | `uniform`                | (a, b)               | `uniform(loc=a, scale=b−a)`  |(a + b) / 2                 |(b - a)² / 12                          |
@@ -150,6 +151,24 @@ theoretical_var = sigma**2
 print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
 print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
 actuarial.normal.fit(normal_dist_sample)
+
+# Test the truncated normal distribution
+# mu and sigma are those of the normal before truncation; a and b are the limits
+truncated_normal_dist = actuarial.truncated_normal
+mu = 10
+sigma = 5
+a = 0
+b = 25
+truncated_normal_dist = actuarial.truncated_normal(mu, sigma, a, b)
+truncated_normal_dist_sample = truncated_normal_dist.rvs(size=10000)
+truncated_normal_dist_sample = truncated_normal_dist.np_rvs(size=10000)
+sample_mean = truncated_normal_dist_sample.mean()
+sample_var = truncated_normal_dist_sample.var()
+theoretical_mean = truncated_normal_dist.mean()
+theoretical_var = truncated_normal_dist.var()
+print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
+print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
+actuarial.truncated_normal.fit(truncated_normal_dist_sample, a=0, b=25) # known limits
 
 # Test the logistic distribution
 logistic_dist = actuarial.logistic

@@ -122,6 +122,24 @@ print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
 print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
 actuarial.normal.fit(normal_dist_sample)
 
+# Test the truncated normal distribution
+# mu and sigma are those of the normal before truncation; a and b are the limits
+truncated_normal_dist = actuarial.truncated_normal
+mu = 10
+sigma = 5
+a = 0
+b = 25
+truncated_normal_dist = actuarial.truncated_normal(mu, sigma, a, b)
+truncated_normal_dist_sample = truncated_normal_dist.rvs(size=10000)
+truncated_normal_dist_sample = truncated_normal_dist.np_rvs(size=10000)
+sample_mean = truncated_normal_dist_sample.mean()
+sample_var = truncated_normal_dist_sample.var()
+theoretical_mean = truncated_normal_dist.mean()
+theoretical_var = truncated_normal_dist.var()
+print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
+print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
+actuarial.truncated_normal.fit(truncated_normal_dist_sample, a=0, b=25) # known limits
+
 # Test the logistic distribution
 logistic_dist = actuarial.logistic
 mu = 0

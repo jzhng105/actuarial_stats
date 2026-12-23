@@ -1,5 +1,6 @@
 import numpy as np
 import scipy.stats as stats
+from scipy.optimize import root
 from actstats.scipy_decorators import poisson, nbinom
 from actstats.utils.utils import fraction_to_date_full
 
@@ -83,6 +84,29 @@ class NHPPDistribution:
         """
         return self.rate(t)
 
+def fit_truncated_normal(data, a=None, b=None):
+    """
+    Maximum likelihood fit of a truncated normal, returning (mu, sigma, a, b).
+
+    Pass known limits as a and b, or -np.inf and np.inf for no limit. Limits left out are set
+    to the smallest and largest values. For given limits, the likelihood is highest where the
+    distribution has the same mean and variance as the data, so this solves for that.
+    """
+    a, b = np.min(data) if a is None else a, np.max(data) if b is None else b
+    center, spread = np.mean(data), np.std(data)
+    if not (spread > 0 and a <= np.min(data) and np.max(data) <= b):
+        raise ValueError("data must hold at least two different values, all between a and b.")
+
+    def moment_gap(x):  # x = (mu, log sigma) of the standardised data
+        dist = actuarial.truncated_normal(x[0], np.exp(x[1]), (a - center) / spread, (b - center) / spread)
+        return dist.mean(), dist.var() - 1
+
+    solution = root(moment_gap, [0, 0])
+    if not solution.success:
+        raise ValueError("No truncated normal fits best: the data do not determine mu and sigma.")
+    return center + spread * solution.x[0], spread * np.exp(solution.x[1]), a, b
+
+
 class ActuarialDistribution:
     """Generic class to modify SciPy distributions to use actuarial conventions.
         Supported distributions:
@@ -94,6 +118,7 @@ class ActuarialDistribution:
         - poisson(λ) -> poisson(mu=λ)
         - negative_binomial(r, p) -> nbinom(n=r, p=p)
         - normal(μ, σ) -> norm(loc=μ, scale=σ)
+        - truncated_normal(μ, σ, a, b) -> truncnorm(a=(a-μ)/σ, b=(b-μ)/σ, loc=μ, scale=σ)
         - logistic(μ, s) -> logistic(loc=μ, scale=s)
         - exponential(β) -> expon(scale=β)
         - uniform(a, b) -> uniform(loc=a, scale=b-a)
@@ -147,6 +172,12 @@ class ActuarialDistribution:
                    lambda mu=0, sigma=1: {'mu': mu, 'sigma': sigma},
                    lambda mu, sigma, size: np.random.normal(loc=mu, scale=sigma, size=size)),
 
+        "truncated_normal": (stats.truncnorm,
+                             lambda mu=0, sigma=1, a=-np.inf, b=np.inf: ((a - mu) / sigma, (b - mu) / sigma, mu, sigma),
+                             lambda params: (params[2], params[3], params[2] + params[3] * params[0], params[2] + params[3] * params[1]),
+                             lambda mu=0, sigma=1, a=-np.inf, b=np.inf: {'mu': mu, 'sigma': sigma, 'a': a, 'b': b},
+                             lambda mu, sigma, a, b, size: stats.truncnorm.rvs((a - mu) / sigma, (b - mu) / sigma, loc=mu, scale=sigma, size=size)),
+
         "logistic": (stats.logistic, # follow wikipedia convention
                      lambda mu=0, s=1: (mu, s),  
                      lambda params: (params[0], params[1]),
@@ -191,6 +222,8 @@ class ActuarialDistribution:
 
     def fit(self, data, *args, **kwargs):
         """Fit distribution and return actuarial parameters."""
+        if self.name == "truncated_normal":
+            return fit_truncated_normal(data, *args, **kwargs)
         if self.name not in ["uniform", "normal", "logistic", "poisson", "negative_binomial"]:
             # Force loc=0 for consistency, poisson and negative binomial fit functions 
             # are defined in scipy_decorators.py which does not require this
