@@ -27,6 +27,19 @@ pip install actstats
 | `uniform`                | (a, b)               | `uniform(loc=a, scale=b−a)`  |(a + b) / 2                 |(b - a)² / 12                          |
 | `nonhomogeneous_poisson` | (λ₀, α, ϕ, T)        | custom `NHPPDistribution`    | λ₀·T + (λ₀·α / 2π) · [ cos(ϕ) - cos(2πT + ϕ) ]                     |
 
+## 🦀 Rust crate
+The [`rust`](rust) folder holds the same quantiles as a Rust crate, for use in compiled programs. The Python package does not use it, so `pip install actstats` needs no compiler.
+
+- **Closed forms**: `uniform`, `normal`, `lognormal`, `exponential`, `weibull`, `pareto` and `logistic`, with the parameters in the table above.
+- **Other distributions**: interpolated from a `Table` of quantiles that the caller provides.
+
+If you change a distribution's parameters in Python, change them in Rust too, then check that both agree, from the root of this repository:
+
+```bash
+python -m rust.tests.generate_reference
+cargo test --manifest-path rust/Cargo.toml
+```
+
 ## 📝 Sample code
 
 ```bash

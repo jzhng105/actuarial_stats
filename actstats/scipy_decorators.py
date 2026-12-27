@@ -3,7 +3,7 @@ import numpy as np
 import scipy.stats as stats
 
 def add_fit_method(distribution_instance):
-    def poisson_fit(self):
+    def poisson_fit(data):
         """
         Fit the Poisson distribution to data.
         
@@ -14,7 +14,7 @@ def add_fit_method(distribution_instance):
         - mu: estimated mean (lambda) of the distribution.
         """
         # Estimate λ (mean of the data)
-        mu_estimate = np.mean(self.data)
+        mu_estimate = np.mean(data)
         return (mu_estimate,)
     
     # Add fit methods to the distribution instance
@@ -26,7 +26,7 @@ def add_fit_method(distribution_instance):
 poisson = add_fit_method(poisson)
 
 def add_fit_method(distribution_instance):
-    def nbinom_fit(self):
+    def nbinom_fit(data):
         """
         Fit the negative binomial distribution to data.
         
@@ -36,8 +36,8 @@ def add_fit_method(distribution_instance):
         Returns:
         - (n, p): estimated parameters where n is the number of successes and p is the probability of success.
         """
-        mean = np.mean(self.data)
-        variance = np.var(self.data)
+        mean = np.mean(data)
+        variance = np.var(data)
         
         if variance <= mean:
             raise ValueError("Variance must be greater than the mean for a negative binomial distribution.")

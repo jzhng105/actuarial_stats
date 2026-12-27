@@ -1,0 +1,11 @@
+[package]
+name = "actstats"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Probability distributions with actuarial parameters"
+license = "Apache-2.0"
+repository = "https://github.com/jzhng105/actuarial_stats"
+
+[dependencies]
+libm = "0.2"

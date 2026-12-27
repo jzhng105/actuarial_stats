@@ -21,3 +21,6 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/jzhng105/actuarial_stats"
+
+[tool.setuptools.packages.find]
+include = ["actstats*"]

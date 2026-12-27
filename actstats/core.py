@@ -219,6 +219,44 @@ class ActuarialDistribution:
         self.scipy_params = self.to_scipy(*args) if args else self.to_scipy()
         self.used_default_params = not args  # True if default, False if user-supplied
         self.dist = self.scipy_dist(*self.scipy_params, **kwargs)  # Store SciPy instance
+        self.unchecked = None if self.used_default_params else self._unchecked(**kwargs)
+
+    def _unchecked(self, **kwargs):
+        """
+        (SciPy distribution, shapes, loc, scale) for ppf and rvs to use without SciPy's argument
+        checks, which take far longer than the maths on small samples. None if the parameters
+        are arrays or invalid, so that SciPy handles them.
+        """
+        if not isinstance(self.scipy_dist, (stats.rv_continuous, stats.rv_discrete)):
+            return None
+        dist = self.dist.dist
+        shapes, loc, scale = dist._parse_args(*self.scipy_params, **kwargs)
+        if any(np.ndim(p) for p in (*shapes, loc, scale)):
+            return None
+        return (dist, shapes, loc, scale) if dist._argcheck(*shapes) and scale > 0 and loc == loc else None
+
+    def ppf(self, *args, **kwargs):
+        """Quantiles. The same values as SciPy's ppf, but faster on small arrays."""
+        q = args[0] if len(args) == 1 and not kwargs else None
+        if (self.unchecked and isinstance(q, np.ndarray) and q.dtype == float and q.ndim == 1
+                and q.size and q.min() > 0 and q.max() < 1):
+            dist, shapes, loc, scale = self.unchecked
+            return dist._ppf(q, *shapes) * scale + loc
+        return self.__getattr__("ppf")(*args, **kwargs)
+
+    def rvs(self, *args, **kwargs):
+        """Random values. The same draws as SciPy's rvs, but faster for small sizes."""
+        if self.unchecked:
+            return self._rvs(*args, **kwargs)
+        return self.__getattr__("rvs")(*args, **kwargs)
+
+    def _rvs(self, size=None, random_state=None):
+        rng = self.dist.random_state if random_state is None else random_state
+        if not (isinstance(size, (int, np.integer)) and isinstance(rng, (np.random.Generator, np.random.RandomState))):
+            return self.dist.rvs(size, random_state)
+        dist, shapes, loc, scale = self.unchecked
+        x = dist._rvs(*shapes, size=(size,), random_state=rng) * scale + loc
+        return x.astype(np.int64) if isinstance(dist, stats.rv_discrete) else x
 
     def fit(self, data, *args, **kwargs):
         """Fit distribution and return actuarial parameters."""
