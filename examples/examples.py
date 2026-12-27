@@ -1,3 +1,5 @@
+import math
+
 from actstats import actuarial
 import numpy as np
 ######################################
@@ -42,8 +44,8 @@ weibull_dist_sample = weibull_dist.rvs(size=10000)
 weibull_dist_sample = weibull_dist.np_rvs(size=10000)
 sample_mean = weibull_dist_sample.mean()
 sample_var = weibull_dist_sample.var()
-theoretical_mean = beta * np.math.gamma(1 + 1/delta)
-theoretical_var = beta**2 * (np.math.gamma(1 + 2/delta) - np.math.gamma(1 + 1/delta)**2)
+theoretical_mean = beta * math.gamma(1 + 1/delta)
+theoretical_var = beta**2 * (math.gamma(1 + 2/delta) - math.gamma(1 + 1/delta)**2)
 print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
 print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
 actuarial.weibull.fit(weibull_dist_sample)
@@ -70,7 +72,7 @@ beta = 2
 beta_dist = actuarial.beta(alpha, beta)
 beta_dist_sample = beta_dist.rvs(size=10000)
 beta_dist_sample = beta_dist.np_rvs(size=10000)
-sample_mean = beta_dist.rvs(size=10000).mean()
+sample_mean = beta_dist_sample.mean()
 sample_var = beta_dist_sample.var()
 theoretical_mean = alpha / (alpha + beta)
 theoretical_var = (alpha * beta) / ((alpha + beta)**2 * (alpha + beta + 1))
@@ -150,7 +152,7 @@ logistic_dist_sample = logistic_dist.np_rvs(size=10000)
 sample_mean = logistic_dist_sample.mean()
 sample_var = logistic_dist_sample.var()
 theoretical_mean = mu
-theoretical_var = (sigma**2 * np.pi**2) / 3
+theoretical_var = (s**2 * np.pi**2) / 3
 print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
 print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
 actuarial.logistic.fit(logistic_dist_sample)

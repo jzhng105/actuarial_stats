@@ -16,7 +16,7 @@ pip install actstats
 | `lognormal`              | (μ, σ)               | `lognorm(s=σ, scale=exp(μ))` |exp(μ + σ²/2)               |(exp(σ²) - 1)·exp(2μ + σ²)             | 
 | `gamma`                  | (α, β)               | `gamma(a=α, scale=β)`        |α * β                       |α * β²                                 |
 | `weibull`                | (δ, β)               | `weibull_min(c=δ, scale=β)`  |β * Γ(1 + 1/δ)              |β² * [Γ(1 + 2/δ) - (Γ(1 + 1/δ))²]      |                         
-| `pareto`                 | (α, β)               | `lomax(b=α, scale=β)`        |β / (α - 1),  α > 1         |(β² * α) / [(α - 1)² * (α - 2)],  α > 2|
+| `pareto`                 | (α, β)               | `lomax(c=α, scale=β)`        |β / (α - 1),  α > 1         |(β² * α) / [(α - 1)² * (α - 2)],  α > 2|
 | `beta`                   | (α, β)               | `beta(a=α, b=β)`             |α / (α + β)                 |αβ / [(α + β)² * (α + β + 1)]          |
 | `poisson`                | (λ)                  | `poisson(mu=λ)`              |λ                           |λ                                      |
 | `negative_binomial`      | (r, p)               | `nbinom(n=r, p=p)`           |r * (1 - p) / p             |r * (1 - p) / p²                       |
@@ -27,22 +27,59 @@ pip install actstats
 | `uniform`                | (a, b)               | `uniform(loc=a, scale=b−a)`  |(a + b) / 2                 |(b - a)² / 12                          |
 | `nonhomogeneous_poisson` | (λ₀, α, ϕ, T)        | custom `NHPPDistribution`    | λ₀·T + (λ₀·α / 2π) · [ cos(ϕ) - cos(2πT + ϕ) ]                     |
 
+### Calling distributions
+
+Pass actuarial parameters by position or by name. Omitted parameters take the distribution defaults. Use `beta` for the gamma scale (`theta` is also accepted), `lambda_` for the Poisson rate and `r, p` for the negative binomial. Both samplers use the same parameters.
+
+```python
+from actstats import actuarial
+
+assert actuarial.normal.ppf(0.5) == 0
+assert actuarial.normal(mu=3, sigma=2).cdf(3) == 0.5
+assert actuarial.normal.cdf(3, 3, 2) == 0.5
+loss = actuarial.gamma(alpha=2, beta=100)
+sample = loss.rvs(size=100, random_state=42)
+distance = loss.ks_test(sample)
+events = actuarial.nonhomogeneous_poisson(lambda0=10, T=1).np_rvs(n_events=5)
+```
+
+`ks_test` returns the maximum absolute CDF distance. For count models it compares the two CDFs immediately before and at each observed value. Beta fits use the unit interval. A truncated normal fit raises `ValueError` if the solver cannot match the observed moments with finite parameters.
+
 ## 🦀 Rust crate
 The [`rust`](rust) folder holds the same quantiles as a Rust crate, for use in compiled programs. The Python package does not use it, so `pip install actstats` needs no compiler.
 
 - **Closed forms**: `uniform`, `normal`, `lognormal`, `exponential`, `weibull`, `pareto` and `logistic`, with the parameters in the table above.
-- **Other distributions**: interpolated from a `Table` of quantiles that the caller provides.
+- **Continuous distributions** use `Table::from_quantiles` for monotone cubic interpolation on a normal-score grid. A grid with repeated values and all slopes zero uses the nearest node to approximate a step function.
+- **Discrete distributions** use `Table::from_cdf` for exact jumps. Supply increasing outcomes and their strictly increasing cumulative probabilities ending at 1. For an unbounded count model, explicitly choose how to represent the remaining tail in the last outcome.
+
+```rust
+use actstats::{Distribution, Table};
+
+let table = Table::from_cdf(&[0.0, 1.0, 2.0], &[0.5, 0.8, 1.0]).unwrap();
+let mut p = [0.5, 0.51, 0.95];
+Distribution::Tabulated(table).quantile_all(&mut p);
+assert_eq!(p, [0.0, 1.0, 2.0]);
+```
+
+All Rust quantiles return NaN outside [0, 1]. Discrete tables return the smallest outcome at 0 and the largest at 1. Grids clamp normal scores at ±8.25.
+
+## Running the tests
 
 If you change a distribution's parameters in Python, change them in Rust too, then check that both agree, from the root of this repository:
 
 ```bash
+python -m unittest discover -s tests
 python -m rust.tests.generate_reference
 cargo test --manifest-path rust/Cargo.toml
 ```
 
 ## 📝 Sample code
 
-```bash
+```python
+import math
+import numpy as np
+from actstats import actuarial
+
 ######################################
 ##### All distribution testing########
 ######################################
@@ -85,8 +122,8 @@ weibull_dist_sample = weibull_dist.rvs(size=10000)
 weibull_dist_sample = weibull_dist.np_rvs(size=10000)
 sample_mean = weibull_dist_sample.mean()
 sample_var = weibull_dist_sample.var()
-theoretical_mean = beta * np.math.gamma(1 + 1/delta)
-theoretical_var = beta**2 * (np.math.gamma(1 + 2/delta) - np.math.gamma(1 + 1/delta)**2)
+theoretical_mean = beta * math.gamma(1 + 1/delta)
+theoretical_var = beta**2 * (math.gamma(1 + 2/delta) - math.gamma(1 + 1/delta)**2)
 print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
 print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
 actuarial.weibull.fit(weibull_dist_sample)
@@ -113,7 +150,7 @@ beta = 2
 beta_dist = actuarial.beta(alpha, beta)
 beta_dist_sample = beta_dist.rvs(size=10000)
 beta_dist_sample = beta_dist.np_rvs(size=10000)
-sample_mean = beta_dist.rvs(size=10000).mean()
+sample_mean = beta_dist_sample.mean()
 sample_var = beta_dist_sample.var()
 theoretical_mean = alpha / (alpha + beta)
 theoretical_var = (alpha * beta) / ((alpha + beta)**2 * (alpha + beta + 1))
@@ -193,7 +230,7 @@ logistic_dist_sample = logistic_dist.np_rvs(size=10000)
 sample_mean = logistic_dist_sample.mean()
 sample_var = logistic_dist_sample.var()
 theoretical_mean = mu
-theoretical_var = (sigma**2 * np.pi**2) / 3
+theoretical_var = (s**2 * np.pi**2) / 3
 print(f"Theoretical mean: {theoretical_mean}, Sample mean: {sample_mean}")
 print(f"Theoretical variance: {theoretical_var}, Sample variance: {sample_var}")
 actuarial.logistic.fit(logistic_dist_sample)

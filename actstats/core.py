@@ -1,8 +1,11 @@
+from inspect import signature
+
 import numpy as np
 import scipy.stats as stats
 from scipy.optimize import root
-from actstats.scipy_decorators import poisson, nbinom
+from actstats.scipy_decorators import fit_negative_binomial, fit_poisson
 from actstats.utils.utils import fraction_to_date_full
+
 
 class NHPPDistribution:
     """
@@ -16,25 +19,38 @@ class NHPPDistribution:
     occurring. Otherwise, the thinning algorithm is used.
     """
     def __init__(self, lambda0=10, alpha=0.5, phase=0, T=1, num_points=10000):
-        if lambda0 <= 0:
-            raise ValueError("lambda0 must be greater than 0.")
-
+        if not np.isfinite(lambda0) or lambda0 <= 0:
+            raise ValueError("lambda0 must be finite and greater than 0.")
         if not 0 <= alpha <= 1:
             raise ValueError("alpha must be between 0 and 1.")
-        
+        if not np.isfinite(phase):
+            raise ValueError("phase must be finite.")
+        if not np.isfinite(T) or T <= 0:
+            raise ValueError("T must be finite and greater than 0.")
+        if not isinstance(num_points, (int, np.integer)) or num_points < 2:
+            raise ValueError("num_points must be an integer of at least 2.")
+
         self.lambda0 = lambda0
         self.alpha = alpha
         self.phase = phase
         self.T = T
         # Upper bound for thinning
-        self.lambda_max = lambda0 * (1 + abs(alpha))
-    
-        # Precompute cumulative intensity function for efficiency
+        self.lambda_max = float(lambda0) * (1 + float(alpha))
+        if not np.isfinite(self.lambda_max):
+            raise ValueError("The maximum thinning rate must be finite.")
+
+        # Integrate the sinusoid analytically so F(0) = 0 even on a coarse grid.
         self.num_points = num_points
         self.t_grid = np.linspace(0, self.T, self.num_points)
         self.dt = self.T / (self.num_points - 1)
-        self.rates = self.rate(self.t_grid)
-        self.cum_intensity = np.cumsum(self.rates) * self.dt
+        with np.errstate(over="ignore", invalid="ignore"):
+            self.rates = self.rate(self.t_grid)
+            angle = np.pi * self.t_grid
+            seasonal = self.alpha / np.pi * np.sin(angle) * np.sin(angle + self.phase)
+            self.cum_intensity = self.lambda0 * (self.t_grid + seasonal)
+        if not (np.isfinite(self.cum_intensity).all() and self.cum_intensity[-1] > 0
+                and np.isfinite(self.rates).all()):
+            raise ValueError("The integrated rate must be positive and finite.")
         self.F = self.cum_intensity / self.cum_intensity[-1]
 
     def rate(self, t):
@@ -55,6 +71,12 @@ class NHPPDistribution:
             If size == 1: a single array of event times.
             Otherwise, a list of arrays.
         """
+        if size is None:
+            size = 1
+        for name, count in (("size", size), ("n_events", n_events)):
+            if count is not None and (not isinstance(count, (int, np.integer)) or count < 0):
+                raise ValueError(f"{name} must be a nonnegative integer.")
+
         def simulate_once():
             if n_events is not None:
                 u = np.sort(np.random.uniform(0, 1, n_events))
@@ -92,19 +114,32 @@ def fit_truncated_normal(data, a=None, b=None):
     to the smallest and largest values. For given limits, the likelihood is highest where the
     distribution has the same mean and variance as the data, so this solves for that.
     """
+    data = np.asarray(data, dtype=float)
+    if data.size < 2 or not np.isfinite(data).all():
+        raise ValueError("At least two finite observations are required.")
     a, b = np.min(data) if a is None else a, np.max(data) if b is None else b
     center, spread = np.mean(data), np.std(data)
     if not (spread > 0 and a <= np.min(data) and np.max(data) <= b):
         raise ValueError("data must hold at least two different values, all between a and b.")
 
-    def moment_gap(x):  # x = (mu, log sigma) of the standardised data
-        dist = actuarial.truncated_normal(x[0], np.exp(x[1]), (a - center) / spread, (b - center) / spread)
-        return dist.mean(), dist.var() - 1
+    lower, upper = (a - center) / spread, (b - center) / spread
 
-    solution = root(moment_gap, [0, 0])
-    if not solution.success:
-        raise ValueError("No truncated normal fits best: the data do not determine mu and sigma.")
-    return center + spread * solution.x[0], spread * np.exp(solution.x[1]), a, b
+    def moment_gap(x):  # x = (mu, log sigma) of the standardised data
+        mu, sigma = x[0], np.exp(x[1])
+        mean, variance = stats.truncnorm.stats(
+            (lower - mu) / sigma, (upper - mu) / sigma, loc=mu, scale=sigma, moments="mv"
+        )
+        return mean, variance - 1
+
+    # A small solver step alone does not imply that the moment equations hold.
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        solution = root(moment_gap, [0, 0])
+        mu = center + spread * solution.x[0]
+        sigma = spread * np.exp(solution.x[1])
+    if not (solution.success and np.isfinite(mu) and np.isfinite(sigma) and sigma > 0
+            and np.all(np.abs(solution.fun) <= 1e-7)):
+        raise ValueError("Could not find a finite truncated normal matching the sample moments.")
+    return mu, sigma, a, b
 
 
 class ActuarialDistribution:
@@ -123,114 +158,122 @@ class ActuarialDistribution:
         - exponential(β) -> expon(scale=β)
         - uniform(a, b) -> uniform(loc=a, scale=b-a)
     """
+    # Each conversion signature defines the parameter names and defaults for
+    # both backends. The remaining functions convert fits and sample with NumPy.
     _distributions = {
-        "lognormal": (stats.lognorm, 
-                      lambda mu=0, sigma=1: (sigma, 0, np.exp(mu)),   
-                      lambda params: (np.log(params[2]), params[0]),
-                      lambda mu=0, sigma=1: {'mu': mu, 'sigma': sigma},
-                      lambda mu, sigma, size: np.random.lognormal(mean=mu, sigma=sigma, size=size)),
-
-        "gamma": (stats.gamma, 
-                  lambda alpha=1, theta=1: (alpha, 0, theta),  
-                  lambda params: (params[0], params[2]),
-                  lambda alpha=1, theta=1: {'alpha': alpha, 'theta': theta},
-                  lambda alpha, theta, size: np.random.gamma(shape=alpha, scale=theta, size=size)),
-
-        "weibull": (stats.weibull_min, 
-                    lambda delta=1, beta=1: (delta, 0, beta),  # follow bahnemann paper 
-                    lambda params: (params[0], params[2]),
-                    lambda delta=1, beta=1: {'delta': delta, 'beta': beta},
-                    lambda delta, beta, size: beta * np.random.weibull(a=delta, size=size)), # numpy weibull has only 1 parameter
-
-        "pareto": (stats.lomax, 
-                   lambda alpha=1, beta=1: (alpha, 0, beta),   # follow bahnemann paper 
-                   lambda params: (params[0], params[2]),
-                   lambda alpha=1, beta=1: {'alpha': alpha, 'beta': beta},
-                   lambda alpha, beta, size: beta * (np.random.pareto(a=alpha, size=size))), # unshifted pareto should be lam * (np.random.pareto(a=alpha, size=size) + 1))
-
-        "beta": (stats.beta, 
-                 lambda alpha=1, beta=1: (alpha, beta),   # follow wikipedia convention 
-                 lambda params: (params[0], params[1]),
-                 lambda alpha=1, beta=1: {'alpha': alpha, 'beta': beta},
-                 lambda alpha, beta, size: np.random.beta(a=alpha, b=beta, size=size)),
-
-        "poisson": (stats.poisson, 
-                    lambda lambda_=1: (lambda_, 0),   
-                    lambda params: (params[0],),
-                    lambda lambda_=1: {'mu': lambda_}, 
-                    lambda mu, size: np.random.poisson(lam=mu, size = size)),
-
-        "negative_binomial": (stats.nbinom, 
-                              lambda r=1, p=0.5: (r, p),   # follow wikipedia convention 
-                              lambda params: (params[0], params[1]),
-                              lambda r=1, p=0.5: {'n': r, 'p': p},
-                              lambda n, p, size: np.random.negative_binomial(n=n, p=p, size=size)),
-
-        "normal": (stats.norm, 
-                   lambda mu=0, sigma=1: (mu, sigma),  
-                   lambda params: (params[0], params[1]),
-                   lambda mu=0, sigma=1: {'mu': mu, 'sigma': sigma},
-                   lambda mu, sigma, size: np.random.normal(loc=mu, scale=sigma, size=size)),
-
-        "truncated_normal": (stats.truncnorm,
-                             lambda mu=0, sigma=1, a=-np.inf, b=np.inf: ((a - mu) / sigma, (b - mu) / sigma, mu, sigma),
-                             lambda params: (params[2], params[3], params[2] + params[3] * params[0], params[2] + params[3] * params[1]),
-                             lambda mu=0, sigma=1, a=-np.inf, b=np.inf: {'mu': mu, 'sigma': sigma, 'a': a, 'b': b},
-                             lambda mu, sigma, a, b, size: stats.truncnorm.rvs((a - mu) / sigma, (b - mu) / sigma, loc=mu, scale=sigma, size=size)),
-
-        "logistic": (stats.logistic, # follow wikipedia convention
-                     lambda mu=0, s=1: (mu, s),  
-                     lambda params: (params[0], params[1]),
-                     lambda mu=0, s=1: {'mu': mu, 's': s},
-                     lambda mu, s, size: np.random.logistic(loc=mu, scale=s, size=size)),
-
-        "exponential": (stats.expon, 
-                        lambda beta=1: (0, beta), # follow bahnemann paper 
-                        lambda params: (params[1],),
-                        lambda beta=1: {'beta': beta},
-                        lambda beta, size: np.random.exponential(scale=beta, size=size)),
-
-        "uniform": (stats.uniform, 
-                    lambda a=0, b=1: (a, b - a),   
-                    lambda params: (params[0], params[0] + params[1]),
-                    lambda a=0, b=1: {'a': a, 'b': b},
-                    lambda a, b, size: np.random.uniform(low=a, high=b, size=size)),
-
-        # Nonhomogeneous Poisson process simulation
-        "nonhomogeneous_poisson": (NHPPDistribution,
-                                   lambda lambda0=10, alpha=0.5, phase=0, T=1: (lambda0, alpha, phase, T),
-                                   lambda params: (params[0], params[1], params[2], params[3]),
-                                   lambda lambda0=10, alpha=0.5, phase=0, T=1: {'lambda0': lambda0, 'alpha': alpha, 'phase': phase, 'T': T},
-                                   lambda lambda0, alpha, phase, T, size, n_events: NHPPDistribution(lambda0, alpha, phase, T).rvs(size=size, n_events=n_events)),
+        "lognormal": (
+            stats.lognorm,
+            lambda mu=0, sigma=1: (sigma, 0, np.exp(mu)),
+            lambda params: (np.log(params[2]), params[0]),
+            lambda mu, sigma, size: np.random.lognormal(mean=mu, sigma=sigma, size=size),
+        ),
+        "gamma": (
+            stats.gamma,
+            lambda alpha=1, beta=1: (alpha, 0, beta),
+            lambda params: (params[0], params[2]),
+            lambda alpha, beta, size: np.random.gamma(shape=alpha, scale=beta, size=size),
+        ),
+        "weibull": (
+            stats.weibull_min,
+            lambda delta=1, beta=1: (delta, 0, beta),
+            lambda params: (params[0], params[2]),
+            lambda delta, beta, size: beta * np.random.weibull(a=delta, size=size),
+        ),
+        "pareto": (
+            stats.lomax,
+            lambda alpha=1, beta=1: (alpha, 0, beta),
+            lambda params: (params[0], params[2]),
+            lambda alpha, beta, size: beta * np.random.pareto(a=alpha, size=size),
+        ),
+        "beta": (
+            stats.beta,
+            lambda alpha=1, beta=1: (alpha, beta),
+            lambda params: (params[0], params[1]),
+            lambda alpha, beta, size: np.random.beta(a=alpha, b=beta, size=size),
+        ),
+        "poisson": (
+            stats.poisson,
+            lambda lambda_=1: (lambda_, 0),
+            lambda params: (params[0],),
+            lambda lambda_, size: np.random.poisson(lam=lambda_, size=size),
+        ),
+        "negative_binomial": (
+            stats.nbinom,
+            lambda r=1, p=0.5: (r, p),
+            lambda params: (params[0], params[1]),
+            lambda r, p, size: np.random.negative_binomial(n=r, p=p, size=size),
+        ),
+        "normal": (
+            stats.norm,
+            lambda mu=0, sigma=1: (mu, sigma),
+            lambda params: (params[0], params[1]),
+            lambda mu, sigma, size: np.random.normal(loc=mu, scale=sigma, size=size),
+        ),
+        "truncated_normal": (
+            stats.truncnorm,
+            lambda mu=0, sigma=1, a=-np.inf, b=np.inf: ((a - mu) / sigma, (b - mu) / sigma, mu, sigma),
+            lambda p: (p[2], p[3], p[2] + p[3] * p[0], p[2] + p[3] * p[1]),
+            lambda mu, sigma, a, b, size: stats.truncnorm.rvs(
+                (a - mu) / sigma, (b - mu) / sigma, loc=mu, scale=sigma, size=size
+            ),
+        ),
+        "logistic": (
+            stats.logistic,
+            lambda mu=0, s=1: (mu, s),
+            lambda params: (params[0], params[1]),
+            lambda mu, s, size: np.random.logistic(loc=mu, scale=s, size=size),
+        ),
+        "exponential": (
+            stats.expon,
+            lambda beta=1: (0, beta),
+            lambda params: (params[1],),
+            lambda beta, size: np.random.exponential(scale=beta, size=size),
+        ),
+        "uniform": (
+            stats.uniform,
+            lambda a=0, b=1: (a, b - a),
+            lambda params: (params[0], params[0] + params[1]),
+            lambda a, b, size: np.random.uniform(low=a, high=b, size=size),
+        ),
+        "nonhomogeneous_poisson": (
+            NHPPDistribution,
+            lambda lambda0=10, alpha=0.5, phase=0, T=1, num_points=10000: (
+                lambda0, alpha, phase, T, num_points
+            ),
+            None,
+            None,
+        ),
     }
+    _signatures = {name: signature(spec[1]) for name, spec in _distributions.items()}
 
-    def __init__(self, name, *args, **kwargs):
-        """
-        - Takes in actuarial parameters and converts them to SciPy's format.
-        - Stores the original SciPy distribution with modified parameters.
-        """
+    def __init__(self, name, *args, _unfrozen=False, **kwargs):
         if name not in self._distributions:
             raise ValueError(f"Unsupported distribution: {name}")
 
         self.name = name
-        self.scipy_dist, self.to_scipy, self.from_scipy, self.to_numpy, self.np_sampler = self._distributions[name]
-         # If no parameters are provided, initialize with defaults
-        self.np_params = self.to_numpy(*args) if args else self.to_numpy()
-        self.scipy_params = self.to_scipy(*args) if args else self.to_scipy()
-        self.used_default_params = not args  # True if default, False if user-supplied
-        self.dist = self.scipy_dist(*self.scipy_params, **kwargs)  # Store SciPy instance
-        self.unchecked = None if self.used_default_params else self._unchecked(**kwargs)
+        self.scipy_dist, self.to_scipy, self.from_scipy, self.np_sampler = self._distributions[name]
+        self._unfrozen = _unfrozen
+        self.np_params = self.to_numpy(*args, **kwargs)
+        self.scipy_params = self.to_scipy(**self.np_params)
+        self.dist = self.scipy_dist(*self.scipy_params)
+        self.unchecked = None if self._unfrozen else self._unchecked()
 
-    def _unchecked(self, **kwargs):
-        """
-        (SciPy distribution, shapes, loc, scale) for ppf and rvs to use without SciPy's argument
-        checks, which take far longer than the maths on small samples. None if the parameters
-        are arrays or invalid, so that SciPy handles them.
-        """
+    def to_numpy(self, *args, **kwargs):
+        """Bind actuarial arguments once, including defaults for omitted parameters."""
+        if self.name == "gamma" and "theta" in kwargs:
+            if "beta" in kwargs:
+                raise TypeError("Specify only one of beta and theta.")
+            kwargs["beta"] = kwargs.pop("theta")
+        bound = self._signatures[self.name].bind(*args, **kwargs)
+        bound.apply_defaults()
+        return dict(bound.arguments)
+
+    def _unchecked(self):
+        """Cache valid scalar parameters for SciPy's small-array fast paths."""
         if not isinstance(self.scipy_dist, (stats.rv_continuous, stats.rv_discrete)):
             return None
         dist = self.dist.dist
-        shapes, loc, scale = dist._parse_args(*self.scipy_params, **kwargs)
+        shapes, loc, scale = dist._parse_args(*self.scipy_params)
         if any(np.ndim(p) for p in (*shapes, loc, scale)):
             return None
         return (dist, shapes, loc, scale) if dist._argcheck(*shapes) and scale > 0 and loc == loc else None
@@ -262,49 +305,70 @@ class ActuarialDistribution:
         """Fit distribution and return actuarial parameters."""
         if self.name == "truncated_normal":
             return fit_truncated_normal(data, *args, **kwargs)
-        if self.name not in ["uniform", "normal", "logistic", "poisson", "negative_binomial"]:
-            # Force loc=0 for consistency, poisson and negative binomial fit functions 
-            # are defined in scipy_decorators.py which does not require this
+        if self.name == "poisson":
+            return fit_poisson(data, *args, **kwargs)
+        if self.name == "negative_binomial":
+            return fit_negative_binomial(data, *args, **kwargs)
+        if self.name == "nonhomogeneous_poisson":
+            raise NotImplementedError("NHPP fitting is not supported.")
+        if self.name not in ("uniform", "normal", "logistic"):
             kwargs["floc"] = 0
+        if self.name == "beta":
+            kwargs["fscale"] = 1
         fitted_params = self.scipy_dist.fit(data, *args, **kwargs)
         return self.from_scipy(fitted_params)
-    
-    def np_rvs(self, size=None, **kwargs):
-        """NumPy-based sampling"""
-        return self.np_sampler(**self.np_params, size=size, **kwargs)
-    
-    def ks_test(self, data):
-        try:
-            cdf = self.dist.cdf
-            return stats.kstest(data, cdf).statistic
-        except Exception as e:
-            raise RuntimeError(f"Error computing KS statistic: {e}")
-    def __getattr__(self, name):
-        """Ensures that both frozen and unfrozen behavior work."""
-        attr = getattr(self.scipy_dist, name, None)
-        
-        if callable(attr):
-            # If calling a method like .ppf() with additional parameters, handle dynamically
-            def method(*args, **kwargs):
-                if self.used_default_params:  # Dist parameter was not provided when the class was initiated, call the unfrozen SciPy function, and convert actuarial parameters to scipy format
-                    # Check if first arg is likely data (array-like or scalar)
-                    n_params = self.to_scipy.__code__.co_argcount
-                    if name in ("rvs", "stats"):
-                        # first n_params are the distribution parameters
-                        scipy_params = self.to_scipy(*args[:n_params])
-                        func_params = args[n_params:]
-                        return attr(*scipy_params, *func_params, **kwargs)
-                    else:
-                        # last n_params are the distribution parameters
-                        scipy_params = self.to_scipy(*args[-n_params:])
-                        func_params = args[:-n_params]
-                        return attr(*func_params, *scipy_params, **kwargs)
-                else:  # Otherwise, call the frozen instance
-                    return getattr(self.dist, name)(*args, **kwargs)
 
-            return method
-        else:
-            return getattr(self.dist, name)
+    def np_rvs(self, size=None, **kwargs):
+        """NumPy-based sampling using the same parameters as the frozen model."""
+        if self.name == "nonhomogeneous_poisson":
+            return self.dist.rvs(size=size, **kwargs)
+        return self.np_sampler(**self.np_params, size=size, **kwargs)
+
+    def ks_test(self, data):
+        """Return the maximum absolute distance between empirical and model CDFs."""
+        if self.name == "nonhomogeneous_poisson":
+            raise NotImplementedError("The event process has no single distribution CDF.")
+        if not isinstance(self.scipy_dist, stats.rv_discrete):
+            return stats.kstest(data, self.dist.cdf).statistic
+
+        sample = np.asarray(data, dtype=float)
+        if sample.ndim != 1 or not sample.size or not np.isfinite(sample).all():
+            raise ValueError("Expected a nonempty, finite, one-dimensional sample.")
+        # Between observations only the model CDF can grow. Compare matching
+        # left and right limits at each distinct observation, including ties.
+        x, counts = np.unique(sample, return_counts=True)
+        cumulative = np.cumsum(counts)
+        left = (cumulative - counts) / sample.size - self.dist.cdf(np.ceil(x) - 1)
+        right = cumulative / sample.size - self.dist.cdf(x)
+        return np.maximum(np.max(np.abs(left)), np.max(np.abs(right)))
+
+    _data_methods = {
+        "pdf", "logpdf", "pmf", "logpmf", "cdf", "logcdf", "sf", "logsf",
+        "ppf", "isf", "moment", "interval", "expect", "rate",
+    }
+
+    def __getattr__(self, name):
+        """Support both normal.cdf(x, mu, sigma) and normal(mu, sigma).cdf(x)."""
+        attr = getattr(self.dist, name)
+        if not self._unfrozen or not callable(attr):
+            return attr
+
+        def method(*args, **kwargs):
+            # Reserve the observation, probability or order before binding any
+            # distribution parameters. Sampling and summary methods have none.
+            start = 1 if name in self._data_methods else 0
+            parameters = self._signatures[self.name].parameters
+            stop = start + len(parameters)
+            positional = args[start:stop]
+            options = {key: kwargs.pop(key) for key in parameters if key in kwargs}
+            if self.name == "gamma" and "theta" in kwargs:
+                options["theta"] = kwargs.pop("theta")
+            if not positional and not options:
+                return attr(*args, **kwargs)
+            model = self(*positional, **options)
+            return getattr(model.dist, name)(*args[:start], *args[stop:], **kwargs)
+
+        return method
 
     def __call__(self, *args, **kwargs):
         """Allow callable behavior to create a new instance with parameters."""
@@ -318,7 +382,9 @@ class ActuarialClass:
         if name not in ActuarialDistribution._distributions:
             raise AttributeError(f"'ActuarialClass' has no attribute '{name}'")
         
-        return ActuarialDistribution(name)  # Directly return the instance
+        # A bare name accepts parameters on methods. Calling it, even with
+        # no arguments, freezes the distribution so rvs(5) means five draws.
+        return ActuarialDistribution(name, _unfrozen=True)
 
 
 # Create an instance of the ActuarialClass
